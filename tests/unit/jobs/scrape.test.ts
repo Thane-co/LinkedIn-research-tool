@@ -5,6 +5,7 @@ import { enrichPosts } from '@/jobs/enrich'
 import { getDb, resetDb } from '@/lib/db/db'
 import { upsertCreator } from '@/lib/db/creators.repo'
 import { getAuthorHistory, insertPosts, searchPosts } from '@/lib/db/posts.repo'
+import { setSettings } from '@/lib/settings'
 import { fetchSubstackNoteContent } from '@/lib/substack'
 import { makePostRow } from '@/tests/fixtures/posts'
 import type { ApifyInstagramPost, ApifyPost, ApifySubstackPost } from '@/lib/types'
@@ -294,6 +295,47 @@ describe('runScrape', () => {
       .get() as { status: string; error: string } | undefined
     expect(failed?.status).toBe('failed')
     expect(failed?.error).toMatch(/Apify down/)
+  })
+
+  it('fails the job loudly when a cleared actor-id setting plans zero runs (R3)', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      setSettings({ apify_keyword_actor_id: '' }) // cleared in Settings
+      const stats = await runScrape({
+        platforms: ['linkedin'],
+        mode: 'keyword',
+        keywords: ['ai'],
+        timeframe: 'week',
+        market: 'ai',
+      })
+
+      expect(stats.inserted).toBe(0)
+      expect(mockRunActor).not.toHaveBeenCalled()
+      expect(errSpy).toHaveBeenCalled() // the misconfiguration is logged, not silent
+      const failed = getDb()
+        .prepare("SELECT status, error FROM scrape_jobs WHERE status = 'failed'")
+        .get() as { status: string; error: string } | undefined
+      expect(failed?.status).toBe('failed')
+      expect(failed?.error).toMatch(/apify_keyword_actor_id/)
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  it('fails the job when a keyword scrape is launched with no keywords (R3)', async () => {
+    const stats = await runScrape({
+      platforms: ['linkedin'],
+      mode: 'keyword',
+      keywords: [],
+      timeframe: 'week',
+      market: 'ai',
+    })
+    expect(stats.inserted).toBe(0)
+    const failed = getDb()
+      .prepare("SELECT status, error FROM scrape_jobs WHERE status = 'failed'")
+      .get() as { status: string; error: string } | undefined
+    expect(failed?.status).toBe('failed')
+    expect(failed?.error).toMatch(/no keywords/)
   })
 
   it('skips a non-English post', async () => {

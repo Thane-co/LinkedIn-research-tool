@@ -27,36 +27,16 @@ function getByUrl(profileUrl: string): CreatorRow | undefined {
     .get(profileUrl) as CreatorRow | undefined
 }
 
-/** Insert a new creator, or enrich an existing one (matched by profile_url). Idempotent re-add. */
+/**
+ * Insert a new creator, or enrich an existing one (matched by profile_url). Idempotent re-add.
+ * One atomic INSERT … ON CONFLICT (mirrors upsertProfile): overlapping async adds upsert instead of
+ * racing to a UNIQUE(profile_url) error (B review, R8). On conflict the display fields, market and
+ * notes update from the incoming row (COALESCE: omitted preserves); tags stay — they are user-curated.
+ */
 export function upsertCreator(creator: NewCreator): CreatorRow {
   const db = getDb()
   const now = new Date().toISOString()
-  const existing = getByUrl(creator.profile_url)
-
-  if (existing) {
-    // Fill in any newly-provided display fields. persona
-    // COALESCEs so a provided value (auto-derived or a manual override) wins and an omitted one
-    // preserves the existing label (§17.2).
-    db.prepare(
-      `UPDATE creators SET
-         display_name = COALESCE(?, display_name),
-         avatar_url   = COALESCE(?, avatar_url),
-         author_id    = COALESCE(?, author_id),
-         persona      = COALESCE(?, persona),
-         updated_at   = ?
-       WHERE profile_url = ?`,
-    ).run(
-      creator.display_name ?? null,
-      creator.avatar_url ?? null,
-      creator.author_id ?? null,
-      creator.persona ?? null,
-      now,
-      creator.profile_url,
-    )
-    return getByUrl(creator.profile_url)!
-  }
-
-  const row: CreatorRow = {
+  const row = {
     id: crypto.randomUUID(),
     platform: creator.platform,
     profile_url: creator.profile_url,
@@ -74,9 +54,17 @@ export function upsertCreator(creator: NewCreator): CreatorRow {
   }
   db.prepare(
     `INSERT INTO creators (${COLUMNS}) VALUES
-     (@id, @platform, @profile_url, @author_id, @display_name, @avatar_url, @persona, @track_followers, @tags, @market, @notes, @added_at, @updated_at)`,
+     (@id, @platform, @profile_url, @author_id, @display_name, @avatar_url, @persona, @track_followers, @tags, @market, @notes, @added_at, @updated_at)
+     ON CONFLICT(profile_url) DO UPDATE SET
+       display_name = COALESCE(excluded.display_name, display_name),
+       avatar_url   = COALESCE(excluded.avatar_url, avatar_url),
+       author_id    = COALESCE(excluded.author_id, author_id),
+       persona      = COALESCE(excluded.persona, persona),
+       market       = COALESCE(excluded.market, market),
+       notes        = COALESCE(excluded.notes, notes),
+       updated_at   = excluded.updated_at`,
   ).run(row)
-  return row
+  return getByUrl(creator.profile_url)!
 }
 
 export function listCreators(filter?: {
@@ -139,8 +127,9 @@ export function setCreatorTracking(id: string, tracked: boolean): CreatorRow | n
   return (db.prepare(`SELECT ${COLUMNS} FROM creators WHERE id = ?`).get(id) as CreatorRow) ?? null
 }
 
-export function deleteCreator(id: string): void {
-  getDb().prepare('DELETE FROM creators WHERE id = ?').run(id)
+/** Delete a creator. Returns the number of rows removed — 0 means no such creator (route 404s, A8). */
+export function deleteCreator(id: string): number {
+  return getDb().prepare('DELETE FROM creators WHERE id = ?').run(id).changes
 }
 
 /**

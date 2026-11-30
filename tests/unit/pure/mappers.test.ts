@@ -116,6 +116,19 @@ describe('mapApifyPostToRow (LinkedIn)', () => {
     expect(mapApifyPostToRow(raw, 'ai').id).toBe('555')
   })
 
+  it('runs a URN-shaped raw.id through the same extraction instead of storing it whole (R2)', () => {
+    // A feed-event/aggregate payload whose id carries an activity segment still yields the numeric id.
+    const raw = linkedInRaw({ linkedinUrl: 'https://www.linkedin.com/in/jane', id: 'urn:li:aggregate:ugcPost:712345' })
+    expect(mapApifyPostToRow(raw, 'ai').id).toBe('712345')
+  })
+
+  it('throws on a garbage (non-numeric, unextractable) raw.id instead of corrupting the table (R2)', () => {
+    // The old fallback stored the feed-event urn verbatim as the PK, silently duplicating the post
+    // on the next scrape. A malformed id must fail loudly.
+    const raw = linkedInRaw({ linkedinUrl: 'https://www.linkedin.com/in/jane', id: 'urn:li:aggregate:712345' })
+    expect(() => mapApifyPostToRow(raw, 'ai')).toThrow()
+  })
+
   it('throws when no id can be derived from url or raw.id', () => {
     const raw = linkedInRaw({ linkedinUrl: 'https://www.linkedin.com/in/jane', id: undefined })
     expect(() => mapApifyPostToRow(raw, 'ai')).toThrow()

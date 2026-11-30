@@ -13,6 +13,9 @@ const POLL_INTERVAL_MS = 2000
 const MAX_POLLS = 300 // 300 * 2s = 10 min per clip; a reel is seconds of audio, so this is generous
 const SUBMIT_TIMEOUT_MS = 30_000
 const POLL_TIMEOUT_MS = 30_000
+// Same tolerance as lib/apify.ts MAX_POLL_NET_ERRORS: a single transient network blip mid-poll must
+// NOT abandon — and orphan the billing of — an otherwise-healthy transcript (B review, R6).
+const MAX_POLL_NET_ERRORS = 6
 
 export interface TranscriptResult {
   id: string
@@ -70,14 +73,28 @@ export async function transcribeAudio(
   if (!submitRes.ok) throw new Error(`AssemblyAI: submit failed (${submitRes.status})`)
   const { id } = (await submitRes.json()) as { id: string }
 
+  // Tolerate transient poll blips (mirrors lib/apify.ts): the server-side transcript is already
+  // billing, so one failed poll must not abandon it. The counter resets on any successful poll.
+  let consecutiveErrors = 0
   for (let i = 0; i < MAX_POLLS; i++) {
-    const pollRes = await fetchWithTimeout(
-      `${BASE}/transcript/${id}`,
-      { headers: { authorization: key } },
-      POLL_TIMEOUT_MS,
-    )
-    if (!pollRes.ok) throw new Error(`AssemblyAI: poll failed (${pollRes.status})`)
-    const json = (await pollRes.json()) as TranscriptResult
+    let json: TranscriptResult
+    try {
+      const pollRes = await fetchWithTimeout(
+        `${BASE}/transcript/${id}`,
+        { headers: { authorization: key } },
+        POLL_TIMEOUT_MS,
+      )
+      if (!pollRes.ok) throw new Error(`AssemblyAI: poll failed (${pollRes.status})`)
+      json = (await pollRes.json()) as TranscriptResult
+      consecutiveErrors = 0
+    } catch (err) {
+      if (++consecutiveErrors > MAX_POLL_NET_ERRORS) throw err
+      console.warn(
+        `AssemblyAI: transient poll error for transcript ${id} (${consecutiveErrors}/${MAX_POLL_NET_ERRORS}): ${(err as Error).message}`,
+      )
+      await sleep(POLL_INTERVAL_MS)
+      continue
+    }
     if (json.status === 'completed') return json
     if (json.status === 'error') {
       if (isDownloadFailure(json.error)) throw new AudioUnavailableError(`AssemblyAI: ${json.error}`)

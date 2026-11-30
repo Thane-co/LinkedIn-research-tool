@@ -4,6 +4,9 @@
 import { NextResponse } from 'next/server'
 import { getJob } from '@/lib/db/jobs.repo'
 
+// Reads the live DB on every poll — never statically prerender/cache (AGENTS.md invariant).
+export const dynamic = 'force-dynamic'
+
 export async function GET(
   _req: Request,
   ctx: { params: { id: string } },

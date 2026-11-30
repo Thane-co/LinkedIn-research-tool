@@ -106,10 +106,12 @@ export function migrate(db?: Database.Database): void {
   target.pragma('journal_mode = WAL')
   target.exec(schemaSql)
   for (const { table, column, type } of ADDITIVE_COLUMNS) {
-    try {
+    // Check first, then ALTER only when absent. The old `try { ALTER } catch {}` swallowed not just
+    // "duplicate column name" but locked-DB / disk-I/O / corruption errors too — the app then booted
+    // without the column and failed far from the cause. Let any real error propagate.
+    const hasColumn = (target.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column)
+    if (!hasColumn) {
       target.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
-    } catch {
-      // column already exists — the fresh schema created it, or a prior migrate added it
     }
   }
   // Indexes on additive columns run here (not in schema.sql) so the column is guaranteed to exist on

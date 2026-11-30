@@ -101,12 +101,17 @@ const ZERO_STATS: ScrapeStats = {
   inserted: 0,
 }
 
-/** Resolve which actor runs are needed for the requested platforms/mode (PRD §10.5 step 2). */
-function planRuns(opts: RunScrapeOptions): ActorRun[] {
+/**
+ * Resolve which actor runs are needed for the requested platforms/mode (PRD §10.5 step 2).
+ * Also returns one human-readable `skipped` line per platform/source that planned nothing —
+ * an empty-runs scrape must be diagnosable (misconfiguration) rather than look like an empty result.
+ */
+function planRuns(opts: RunScrapeOptions): { runs: ActorRun[]; skipped: string[] } {
   const settings = getSettings()
   const wantKeyword = opts.mode === 'keyword' || opts.mode === 'both'
   const wantCreator = opts.mode === 'creator' || opts.mode === 'both'
   const keywords = opts.keywords ?? []
+  const skipped: string[] = []
 
   // Resolve creator targets once: an explicit id list, else every 'core' creator (PRD §10.5).
   let creators: { platform: Platform; profile_url: string; author_id: string | null }[] = []
@@ -119,6 +124,7 @@ function planRuns(opts: RunScrapeOptions): ActorRun[] {
 
   const runs: ActorRun[] = []
   for (const platform of opts.platforms) {
+    const plannedBefore = runs.length
     if (platform === 'linkedin') {
       const keywordActor = settings.apify_keyword_actor_id
       if (wantKeyword && keywords.length > 0 && keywordActor) {
@@ -170,8 +176,34 @@ function planRuns(opts: RunScrapeOptions): ActorRun[] {
         runs.push({ source: 'creator', platform, actorId: substackActor, input: buildSubstackCreatorInput(handles, opts.timeframe, { dateFrom, includeNotes: opts.includeNotes }) })
       }
     }
+    if (runs.length === plannedBefore) {
+      // Nothing planned for this platform — name the why (missing actor-id setting, or nothing to
+      // target) so a misconfigured scrape fails loudly instead of reporting a silent empty success.
+      const mode = wantKeyword && wantCreator ? 'keyword+creator' : wantKeyword ? 'keyword' : 'creator'
+      const needed: string[] = []
+      if (platform === 'linkedin') {
+        if (wantKeyword) needed.push('apify_keyword_actor_id')
+        if (wantCreator) needed.push('apify_profile_actor_id')
+      } else if (platform === 'instagram') {
+        if (wantCreator) needed.push('apify_instagram_actor_id')
+      } else if (platform === 'twitter') {
+        if (wantKeyword || wantCreator) needed.push('apify_tweet_actor_id')
+      } else {
+        if (wantKeyword || wantCreator) needed.push('apify_substack_actor_id')
+      }
+      const missing = needed.filter((s) => !settings[s as keyof typeof settings])
+      const detail =
+        missing.length > 0
+          ? `${missing.join(', ')} not set`
+          : wantKeyword && keywords.length === 0
+            ? 'no keywords provided'
+            : wantCreator && creators.filter((c) => c.platform === platform).length === 0
+              ? `no ${platform} creators tracked`
+              : 'nothing to target'
+      skipped.push(`${platform} (${mode}): ${detail}`)
+    }
   }
-  return runs
+  return { runs, skipped }
 }
 
 const NOTE_BACKFILL_CONCURRENCY = 6
@@ -253,7 +285,16 @@ export async function runScrape(opts: RunScrapeOptions): Promise<ScrapeStats> {
     }).id
 
   try {
-    const runs = planRuns(opts)
+    const { runs, skipped } = planRuns(opts)
+
+    // Zero planned runs is a MISCONFIGURATION, not an empty result: a cleared actor-id setting or no
+    // keywords resolves to nothing, and succeeding with inserted=0 would hide it (B review, R3).
+    if (runs.length === 0) {
+      const reason = `no scrape runs planned for mode=${opts.mode} platforms=[${opts.platforms.join(', ')}] — ${skipped.join('; ')}`
+      console.error(`scrape: ${reason}`)
+      finishJob(jobId, { status: 'failed', error: reason })
+      return ZERO_STATS
+    }
 
     // Run every actor in parallel; a single failure records raw=0 and must not abort the others.
     const settled = await Promise.all(

@@ -11,6 +11,9 @@ import { isProxyableMediaUrl } from '@/lib/pure/url'
 export const dynamic = 'force-dynamic'
 
 const FETCH_TIMEOUT_MS = 20_000
+// Cap the proxied body: an unbounded arrayBuffer() on an allowlisted-CDN url could exhaust the local
+// server's memory (F review, A8). Nothing the UI renders is anywhere near this.
+const MAX_BODY_BYTES = 10 * 1024 * 1024
 // Present a browser UA + the CDN's own site as referer, matching what loads reliably from each CDN.
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
@@ -41,10 +44,26 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ error: `upstream ${upstream.status}` }, { status: 502 })
   }
 
-  const contentType = upstream.headers.get('content-type') ?? 'image/jpeg'
+  // Only relay image content (A7): same-origin text/html from a misbehaving allowlisted CDN must
+  // never be served on the app's own origin, and nosniff stops a browser guessing otherwise.
+  const contentType = upstream.headers.get('content-type') ?? ''
+  if (!contentType.startsWith('image/')) {
+    return NextResponse.json({ error: `upstream served non-image content (${contentType || 'no content-type'})` }, { status: 502 })
+  }
+  const declared = Number(upstream.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: 'media too large' }, { status: 502 })
+  }
   const body = await upstream.arrayBuffer()
+  if (body.byteLength > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: 'media too large' }, { status: 502 })
+  }
   return new NextResponse(body, {
     status: 200,
-    headers: { 'content-type': contentType, 'cache-control': 'public, max-age=86400' },
+    headers: {
+      'content-type': contentType,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'public, max-age=86400',
+    },
   })
 }

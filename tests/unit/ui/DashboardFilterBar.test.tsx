@@ -213,6 +213,54 @@ describe('DashboardFilterBar — keyword match mode (§11.1)', () => {
     await userEvent.selectOptions(screen.getByLabelText('Sort'), 'relevance')
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sort: 'relevance' }))
   })
+
+  it('offers x-factor as a sort option — SORTS supports it, the dropdown must too (suggestion)', async () => {
+    const onChange = vi.fn()
+    render(
+      <DashboardFilterBar
+        filters={baseFilters()}
+        availableAuthors={authors}
+        onChange={onChange}
+      />,
+    )
+    await userEvent.selectOptions(screen.getByLabelText('Sort'), 'xfactor')
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sort: 'xfactor' }))
+  })
+
+  it('renders dangerous-scheme avatars as the fallback initial, never an img src (A6)', async () => {
+    const untrusted = [
+      { author_id: 'bad', author_name: 'Bad Scheme', platform: 'linkedin' as const, avatar: 'javascript:alert(1)' },
+      { author_id: 'opaque', author_name: 'Data Scheme', platform: 'substack' as const, avatar: 'data:image/png;base64,AAAA' },
+    ]
+    render(<DashboardFilterBar filters={baseFilters()} availableAuthors={untrusted} onChange={vi.fn()} />)
+    await userEvent.type(screen.getByPlaceholderText(/find a creator/i), 'scheme')
+    // The scraped url is untrusted: it must not land in the DOM as an img src.
+    for (const img of document.querySelectorAll('img')) {
+      expect(img.getAttribute('src')).not.toMatch(/^(javascript|data):/)
+    }
+    // The fallback initials render instead.
+    expect(screen.getByText('B')).toBeInTheDocument()
+    expect(screen.getByText('D')).toBeInTheDocument()
+  })
+
+  it('routes a media.licdn.com avatar through the media proxy like every other untrusted sink (A6)', async () => {
+    const trustedHost = [
+      {
+        author_id: 'lcdn',
+        author_name: 'Lcdn Person',
+        platform: 'linkedin' as const,
+        avatar: 'https://media.licdn.com/dms/image/photo.jpg',
+      },
+    ]
+    render(<DashboardFilterBar filters={baseFilters()} availableAuthors={trustedHost} onChange={vi.fn()} />)
+    await userEvent.type(screen.getByPlaceholderText(/find a creator/i), 'lcdn')
+    // alt="" makes the avatar presentational (no img role) — query the tag directly.
+    const img = document.querySelector('img.filter-bar__creator-avatar')
+    expect(img).not.toBeNull()
+    expect(img!.getAttribute('src')).toBe(
+      `/api/media?url=${encodeURIComponent('https://media.licdn.com/dms/image/photo.jpg')}`,
+    )
+  })
 })
 
 describe('DashboardFilterBar — semantic search (§9.5)', () => {

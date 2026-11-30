@@ -4,17 +4,10 @@
 import { NextResponse } from 'next/server'
 import { requireReadToken } from '@/lib/api-readonly'
 import { listCreators } from '@/lib/db/creators.repo'
-import { VALID_PLATFORMS } from '@/lib/posts-query'
+import { oneOf, VALID_PLATFORMS } from '@/lib/posts-query'
 import type { Platform } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
-
-/** Drop an unrecognized value instead of casting it into the query. Blindly casting `platform` meant
- *  `platform=LinkedIn` returned an empty list here while the same typo on /api/v1/posts returned
- *  everything — the two endpoints disagreeing about the same input. Both now ignore it. */
-function oneOf<T extends string>(allowed: readonly T[], raw: string | null): T | undefined {
-  return raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : undefined
-}
 
 export async function GET(req: Request): Promise<NextResponse> {
   const blocked = requireReadToken(req)

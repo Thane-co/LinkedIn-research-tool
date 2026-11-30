@@ -78,9 +78,11 @@ export function CreatorManager() {
     }
   }
 
-  /** POST a list of raw url/@handle strings, then reload. Shared by paste + CSV import. */
-  async function importInputs(inputs: string[]): Promise<void> {
-    if (inputs.length === 0) return
+  /** POST a list of raw url/@handle strings, then reload. Returns success so bulkImport only clears
+   *  the textarea when the import actually went through (A5) — a failed import must not wipe the
+   *  user's pasted list. */
+  async function importInputs(inputs: string[]): Promise<boolean> {
+    if (inputs.length === 0) return true
     try {
       await apiFetch('/api/creators', {
         method: 'POST',
@@ -88,17 +90,22 @@ export function CreatorManager() {
         body: JSON.stringify({ inputs }),
       })
       await load()
+      return true
     } catch (e) {
       fail(e)
+      return false
     }
   }
 
   async function bulkImport(): Promise<void> {
     const inputs = bulk.split(/[\n,]/).map((s) => s.trim()).filter(Boolean)
     if (inputs.length === 0) return
-    await importInputs(inputs)
-    setBulk('')
-    setShowBulk(false)
+    const ok = await importInputs(inputs)
+    // Only clear the paste and close the panel when the import succeeded (A5).
+    if (ok) {
+      setBulk('')
+      setShowBulk(false)
+    }
   }
 
   async function onCsvFile(e: ChangeEvent<HTMLInputElement>): Promise<void> {

@@ -20,6 +20,13 @@ export async function POST(req: Request): Promise<NextResponse> {
   const body = (await req.json().catch(() => ({}))) as { limit?: number }
   const limit = body.limit && body.limit > 0 ? body.limit : DEFAULT_LIMIT
 
-  const result = await transcribeInstagramVideos(limit)
-  return NextResponse.json(result)
+  // Match the sibling billable routes (profile, followers/snapshot, post-growth/refresh,
+  // comments/scrape): a job exception returns a JSON 502, not a raw 500 the client can only
+  // render as "Request failed (500)" (F review, A2).
+  try {
+    const result = await transcribeInstagramVideos(limit)
+    return NextResponse.json(result)
+  } catch (err) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 502 })
+  }
 }

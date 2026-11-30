@@ -57,7 +57,12 @@ export async function transcribeInstagramVideos(limit: number): Promise<Transcri
   for (const p of posts) {
     const url = mediaUrl(p.media)
     if (!url) {
-      console.warn(`transcribe: ${p.id} has no usable video url — skipping`)
+      // The row is provably unprocessable (corrupt media JSON, video object with no url) — it is the
+      // same "genuinely nothing to do" state as a no-speech clip. Store '' so it leaves the
+      // missing-transcript queue; leaving NULL would re-select it every run and starve the limit
+      // (B review, R9).
+      console.warn(`transcribe: ${p.id} has no usable video url — marking unprocessable (transcript = '')`)
+      setTranscript(p.id, '')
       continue
     }
     try {

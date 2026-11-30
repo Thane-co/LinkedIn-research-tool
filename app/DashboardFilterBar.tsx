@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { derivePersonaKey } from '@/lib/pure/persona'
+import { mediaProxySrc } from '@/lib/pure/url'
 import type { MatchMode, Platform, SortMode, Timeframe } from '@/lib/types'
 
 export interface Filters {
@@ -73,17 +74,20 @@ function personaLabel(persona: string, authors: AuthorOption[]): string {
   return named ?? persona.replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-/** Creator avatar: the profile photo when it loads, else a colored initial. LinkedIn photo URLs
- *  expire, so we always fall back gracefully instead of showing a broken image. */
+/** Creator avatar: the profile photo when it loads, else a colored initial. The url is a scraped
+ *  profile-photo, so it goes through mediaProxySrc like every other untrusted-URL sink — it returns
+ *  undefined for dangerous schemes (`data:`, `file:`) and proxies media.licdn.com (A6). LinkedIn
+ *  photo URLs expire, so we always fall back gracefully instead of showing a broken image. */
 function CreatorAvatar({ name, avatar }: { name: string; avatar?: string | null }): JSX.Element {
   const [broken, setBroken] = useState(false)
   const label = (name || '?').trim()
   const initial = label.charAt(0).toUpperCase() || '?'
-  if (avatar && !broken) {
+  const src = mediaProxySrc(avatar)
+  if (src && !broken) {
     return (
       <img
         className="filter-bar__creator-avatar"
-        src={avatar}
+        src={src}
         alt=""
         loading="lazy"
         onError={() => setBroken(true)}
@@ -427,6 +431,8 @@ export function DashboardFilterBar({
           <option value="recent">Newest</option>
           <option value="likes">Most liked</option>
           <option value="xscore">Highest x-factor</option>
+          {/* SORTS/applySort support xfactor too (the raw rarity signal) — parity, not drift (F review, S2). */}
+          <option value="xfactor">Highest rarity (x-factor)</option>
           <option value="relevance">Best match</option>
         </select>
       </label>

@@ -55,4 +55,44 @@ describe('GET /api/media (Instagram/FB/LinkedIn CDN image proxy, §18)', () => {
     const res = await GET(req('https://scontent-lga3-1.cdninstagram.com/v/gone.jpg'))
     expect(res.status).toBe(502)
   })
+
+  it('502s non-image upstream content instead of relaying it on the app origin (A7)', async () => {
+    server.use(
+      http.get('https://scontent-lga3-1.cdninstagram.com/v/hostile.jpg', () =>
+        HttpResponse.text('<html>same-origin injection</html>', {
+          headers: { 'content-type': 'text/html' },
+        }),
+      ),
+    )
+    const res = await GET(req('https://scontent-lga3-1.cdninstagram.com/v/hostile.jpg'))
+    expect(res.status).toBe(502)
+    expect(res.headers.get('content-type')).toContain('json')
+  })
+
+  it('stamps every successful response with x-content-type-options: nosniff (A7)', async () => {
+    server.use(
+      http.get('https://scontent-lga3-1.cdninstagram.com/v/sniff.jpg', () =>
+        HttpResponse.arrayBuffer(new Uint8Array([1]).buffer, {
+          headers: { 'content-type': 'image/jpeg' },
+        }),
+      ),
+    )
+    const res = await GET(req('https://scontent-lga3-1.cdninstagram.com/v/sniff.jpg'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it('502s an oversized image instead of buffering it unbounded (A7, negative check via mock)', async () => {
+    // 10 MB + 1 byte of declared image content — the cap must reject, not buffer.
+    const oversized = new Uint8Array(10 * 1024 * 1024 + 1)
+    server.use(
+      http.get('https://scontent-lga3-1.cdninstagram.com/v/huge.jpg', () =>
+        HttpResponse.arrayBuffer(oversized.buffer, {
+          headers: { 'content-type': 'image/jpeg', 'content-length': String(oversized.byteLength) },
+        }),
+      ),
+    )
+    const res = await GET(req('https://scontent-lga3-1.cdninstagram.com/v/huge.jpg'))
+    expect(res.status).toBe(502)
+  })
 })
