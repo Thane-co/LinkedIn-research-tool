@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb, resetDb } from '@/lib/db/db'
 import { setSettings } from '@/lib/settings'
 import { describeImage } from '@/lib/anthropic'
@@ -45,5 +45,23 @@ describe('describeImage', () => {
     setSettings({ anthropic_api_key: 'ak' })
     server.use(http.post(MESSAGES_URL, () => new HttpResponse(null, { status: 500 })))
     await expect(describeImage('https://img/1.png')).rejects.toThrow(/anthropic/i)
+  })
+
+  it('aborts a stalled response at ~60s instead of hanging the enrich loop (R7)', async () => {
+    setSettings({ anthropic_api_key: 'ak' })
+    server.use(
+      http.post(MESSAGES_URL, () => new Promise<Response>(() => {})) // never responds — stalled
+    )
+    vi.useFakeTimers()
+    try {
+      const p = describeImage('https://img/1.png')
+      // Attach the expectation BEFORE advancing: the abort rejection fires mid-advance, and an
+      // unattached handler would surface as an unhandled rejection.
+      const done = expect(p).rejects.toThrow(/timed out/i)
+      await vi.advanceTimersByTimeAsync(61_000)
+      await done
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
