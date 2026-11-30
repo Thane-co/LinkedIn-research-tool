@@ -3,7 +3,7 @@
 // There is NO scheduler (local, no-cron); this is the only way a scrape starts. Self-contained: pulls
 // the core-creator count and the per-market keyword sets, POSTs /api/scrape → polls the status pill.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ScrapeMode, Timeframe } from '@/lib/types'
 import { ApiError, apiFetch } from '@/lib/api-client'
 
@@ -23,6 +23,11 @@ interface KeywordGroup {
 const TIMEFRAMES: Timeframe[] = ['24h', '3d', 'week', 'month', '3months', 'all']
 const TIMEFRAME_LABELS: Partial<Record<Timeframe, string>> = { all: 'All time (full history)' }
 
+// Consecutive poll errors tolerated before reporting failed — matches the backend's
+// MAX_POLL_NET_ERRORS (A4): one blip (server restart, laptop sleep) must not lie about a scrape
+// that is still running server-side with its status safe in SQLite.
+const MAX_POLL_ERRORS = 6
+
 export function ManualScrape({ pollIntervalMs = 1500 }: { pollIntervalMs?: number }) {
   const [creators, setCreators] = useState<{ platform: string }[]>([])
   const [groups, setGroups] = useState<KeywordGroup[]>([])
@@ -33,6 +38,16 @@ export function ManualScrape({ pollIntervalMs = 1500 }: { pollIntervalMs?: numbe
   const [includeNotes, setIncludeNotes] = useState(false) // Substack Notes are opt-in (slower)
   const [pill, setPill] = useState<Pill>({ status: 'idle' })
   const [loadError, setLoadError] = useState<string | null>(null)
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pollFailures = useRef(0)
+
+  // Stop the poll chain on unmount — a dead component must not keep polling or setState (A4).
+  useEffect(
+    () => () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current)
+    },
+    [],
+  )
 
   useEffect(() => {
     const onFail = (e: unknown): void => setLoadError(e instanceof Error ? e.message : 'Failed to load')
@@ -56,16 +71,24 @@ export function ManualScrape({ pollIntervalMs = 1500 }: { pollIntervalMs?: numbe
   async function poll(jobId: string): Promise<void> {
     try {
       const job = await apiFetch<{ status: string; inserted?: number; error?: string }>(`/api/scrape/${jobId}`)
+      pollFailures.current = 0
       if (job.status === 'running') {
         setPill({ status: 'running' })
-        setTimeout(() => void poll(jobId), pollIntervalMs)
+        pollTimer.current = setTimeout(() => void poll(jobId), pollIntervalMs)
       } else if (job.status === 'succeeded') {
         setPill({ status: 'succeeded', inserted: job.inserted ?? 0 })
       } else {
         setPill({ status: 'failed', error: job.error })
       }
     } catch (e) {
-      setPill({ status: 'failed', error: e instanceof Error ? e.message : 'Scrape failed' })
+      // A transient poll error must not lie about the scrape (A4): the job keeps running server-side.
+      // Retry on the interval; report failed only after MAX_POLL_ERRORS consecutive failures.
+      pollFailures.current += 1
+      if (pollFailures.current > MAX_POLL_ERRORS) {
+        setPill({ status: 'failed', error: e instanceof Error ? e.message : 'Scrape failed' })
+        return
+      }
+      pollTimer.current = setTimeout(() => void poll(jobId), pollIntervalMs)
     }
   }
 

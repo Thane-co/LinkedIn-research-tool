@@ -2,7 +2,7 @@
 import { http, HttpResponse } from 'msw'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ManualScrape } from '@/app/ManualScrape'
 import { server } from '@/tests/msw/server'
 
@@ -25,6 +25,53 @@ describe('ManualScrape', () => {
     render(<ManualScrape />)
     await userEvent.click(screen.getByRole('button', { name: /run scrape now/i }))
     expect(await screen.findByText(/scrape failed/i)).toBeInTheDocument()
+  })
+
+  it('keeps polling through transient poll errors and completes when the job recovers (A4)', async () => {
+    let polls = 0
+    server.use(
+      http.post('*/api/scrape', () => HttpResponse.json({ jobId: 'j9' }, { status: 202 })),
+      http.get('*/api/scrape/j9', () => {
+        polls += 1
+        // 6 consecutive blips (server restart, laptop sleep) — the job itself is fine in SQLite.
+        return polls <= 6
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json({ id: 'j9', status: 'succeeded', inserted: 4 })
+      }),
+    )
+    render(<ManualScrape pollIntervalMs={10} />)
+    await userEvent.click(screen.getByRole('button', { name: /run scrape now/i }))
+    // The old loop marked the scrape failed on the FIRST blip while the job kept running server-side.
+    expect(await screen.findByText(/complete/i)).toHaveTextContent(/4/)
+    expect(polls).toBeGreaterThanOrEqual(7)
+  })
+
+  it('reports failed only after 6 consecutive poll errors (A4)', async () => {
+    server.use(
+      http.post('*/api/scrape', () => HttpResponse.json({ jobId: 'j9' }, { status: 202 })),
+      http.get('*/api/scrape/j9', () => new HttpResponse(null, { status: 500 })),
+    )
+    render(<ManualScrape pollIntervalMs={10} />)
+    await userEvent.click(screen.getByRole('button', { name: /run scrape now/i }))
+    expect(await screen.findByText(/scrape failed/i)).toBeInTheDocument()
+  })
+
+  it('stops the poll chain on unmount — no polls after the component is gone (A4)', async () => {
+    let polls = 0
+    server.use(
+      http.post('*/api/scrape', () => HttpResponse.json({ jobId: 'j9' }, { status: 202 })),
+      http.get('*/api/scrape/j9', () => {
+        polls += 1
+        return HttpResponse.json({ id: 'j9', status: 'running' })
+      }),
+    )
+    const { unmount } = render(<ManualScrape pollIntervalMs={10} />)
+    await userEvent.click(screen.getByRole('button', { name: /run scrape now/i }))
+    await vi.waitFor(() => expect(polls).toBeGreaterThanOrEqual(2))
+    unmount()
+    const seen = polls
+    await new Promise((r) => setTimeout(r, 60)) // several intervals' worth
+    expect(polls).toBe(seen) // the setTimeout chain was cleared, not left setState-ing on a dead tree
   })
 
   it('runs a scrape and shows the completion pill', async () => {

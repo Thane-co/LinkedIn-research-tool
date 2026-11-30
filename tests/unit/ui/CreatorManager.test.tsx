@@ -103,6 +103,39 @@ describe('CreatorManager', () => {
     await userEvent.click(await screen.findByRole('button', { name: /remove jane/i }))
     expect(deletedId).toBe('c1')
   })
+
+  it('keeps the pasted list and the panel open when a bulk import fails (A5)', async () => {
+    server.use(
+      http.get('*/api/creators', () => HttpResponse.json({ creators: [], tags: [] })),
+      http.post('*/api/creators', () => new HttpResponse(null, { status: 500 })),
+    )
+    render(<CreatorManager />)
+    await userEvent.click(await screen.findByRole('button', { name: /bulk import/i }))
+    const textarea = screen.getByLabelText(/bulk import \(one per line\)/i)
+    await userEvent.type(textarea, 'https://www.linkedin.com/in/jane\n@janedev')
+    await userEvent.click(screen.getByRole('button', { name: /^import$/i }))
+
+    // The old behavior cleared the textarea and closed the panel even on failure, wiping the paste.
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByLabelText(/bulk import \(one per line\)/i)).toHaveValue(
+      'https://www.linkedin.com/in/jane\n@janedev',
+    )
+    expect(screen.getByLabelText(/bulk import \(one per line\)/i)).toBeInTheDocument() // panel still open
+  })
+
+  it('clears the paste and closes the panel only on a successful bulk import (A5)', async () => {
+    server.use(
+      http.get('*/api/creators', () => HttpResponse.json({ creators: [], tags: [] })),
+      http.post('*/api/creators', () => HttpResponse.json({ creators: [], tags: [] })),
+    )
+    render(<CreatorManager />)
+    await userEvent.click(await screen.findByRole('button', { name: /bulk import/i }))
+    await userEvent.type(screen.getByLabelText(/bulk import \(one per line\)/i), '@janedev')
+    await userEvent.click(screen.getByRole('button', { name: /^import$/i }))
+    await waitFor(() =>
+      expect(screen.queryByLabelText(/bulk import \(one per line\)/i)).toBeNull(),
+    )
+  })
 })
 
 describe('CreatorManager — person x platform table (PRD §11.8)', () => {

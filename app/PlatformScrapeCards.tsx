@@ -8,7 +8,7 @@
 //
 // There is still NO scheduler (local, no-cron) — a card runs when you press its button.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, apiFetch } from '@/lib/api-client'
 import {
   DEFAULT_SCRAPE_PREFS,
@@ -57,12 +57,22 @@ const EMPTY_STATUS: Record<Platform, PlatformStatus> = {
   instagram: { lastScrapedAt: null, creators: 0 },
 }
 
+// Consecutive poll errors tolerated before reporting failed — matches the backend's
+// MAX_POLL_NET_ERRORS (A4): one blip (server restart, laptop sleep) must not lie about a scrape
+// that is still running server-side with its status safe in SQLite.
+const MAX_POLL_ERRORS = 6
+
 export function PlatformScrapeCards({ pollIntervalMs = 1500 }: { pollIntervalMs?: number }) {
   const [prefs, setPrefs] = useState<ScrapePrefs>(DEFAULT_SCRAPE_PREFS)
   const [status, setStatus] = useState<Record<Platform, PlatformStatus>>(EMPTY_STATUS)
   const [groups, setGroups] = useState<KeywordGroup[]>([])
   const [pills, setPills] = useState<Partial<Record<Platform, Pill>>>({})
   const [loadError, setLoadError] = useState<string | null>(null)
+  // Latest prefs outside the React updater (A3) + the PUT queue and poll-loop bookkeeping (A4).
+  const prefsRef = useRef(prefs)
+  const putQueue = useRef<Promise<void>>(Promise.resolve())
+  const pollTimers = useRef<Partial<Record<Platform, ReturnType<typeof setTimeout>>>>({})
+  const pollFailures = useRef<Partial<Record<Platform, number>>>({})
 
   const keywordCount = groups.reduce((n, g) => n + g.terms.length, 0)
 
@@ -78,31 +88,55 @@ export function PlatformScrapeCards({ pollIntervalMs = 1500 }: { pollIntervalMs?
       .then((b) => setGroups(b.groups))
       .catch(fail)
     apiFetch<{ settings: Record<string, string> }>('/api/settings')
-      .then((b) => setPrefs(parseScrapePrefs(b.settings.scrape_prefs)))
+      .then((b) => {
+        prefsRef.current = parseScrapePrefs(b.settings.scrape_prefs)
+        setPrefs(prefsRef.current)
+      })
       .catch(fail)
   }, [loadStatus])
 
+  // Stop the poll chains on unmount — a dead component must not keep polling or setState (A4).
+  useEffect(
+    () => () => {
+      for (const t of Object.values(pollTimers.current)) if (t) clearTimeout(t)
+    },
+    [],
+  )
+
   /** Update one platform's prefs and persist the whole map — the cards must survive a reload. */
   function update(platform: Platform, patch: Partial<PlatformPrefs>): void {
-    setPrefs((current) => {
-      const next: ScrapePrefs = { ...current, [platform]: { ...current[platform], ...patch } }
-      apiFetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ scrape_prefs: serializeScrapePrefs(next) }),
-      }).catch((e: unknown) => setLoadError(e instanceof Error ? e.message : 'Failed to save scrape settings'))
-      return next
-    })
+    // Compute next from the ref OUTSIDE the state updater (A3): React may run an updater twice
+    // (StrictMode), and a side-effecting PUT inside it fires duplicates. The queue serializes PUTs
+    // so only the newest prefs map is ever in flight — an out-of-order response can never persist
+    // a stale snapshot of the other card's settings.
+    const next: ScrapePrefs = { ...prefsRef.current, [platform]: { ...prefsRef.current[platform], ...patch } }
+    prefsRef.current = next
+    setPrefs(next)
+    const body = JSON.stringify({ scrape_prefs: serializeScrapePrefs(next) })
+    putQueue.current = putQueue.current
+      .then(async () => {
+        await apiFetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body,
+        })
+      })
+      .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : 'Failed to save scrape settings'))
   }
 
   const setPill = (platform: Platform, pill: Pill): void => setPills((p) => ({ ...p, [platform]: pill }))
 
+  function schedulePoll(platform: Platform, jobId: string): void {
+    pollTimers.current[platform] = setTimeout(() => void poll(platform, jobId), pollIntervalMs)
+  }
+
   async function poll(platform: Platform, jobId: string): Promise<void> {
     try {
       const job = await apiFetch<{ status: string; inserted?: number; error?: string }>(`/api/scrape/${jobId}`)
+      pollFailures.current[platform] = 0
       if (job.status === 'running') {
         setPill(platform, { status: 'running' })
-        setTimeout(() => void poll(platform, jobId), pollIntervalMs)
+        schedulePoll(platform, jobId)
       } else if (job.status === 'succeeded') {
         setPill(platform, { status: 'succeeded', inserted: job.inserted ?? 0 })
         void loadStatus().catch(() => undefined) // refresh "last scraped"; a failure here is cosmetic
@@ -110,7 +144,15 @@ export function PlatformScrapeCards({ pollIntervalMs = 1500 }: { pollIntervalMs?
         setPill(platform, { status: 'failed', error: job.error })
       }
     } catch (e) {
-      setPill(platform, { status: 'failed', error: e instanceof Error ? e.message : 'Scrape failed' })
+      // A transient poll error must not lie about the scrape (A4): the job keeps running server-side.
+      // Retry on the interval; report failed only after MAX_POLL_ERRORS consecutive failures.
+      const failures = (pollFailures.current[platform] ?? 0) + 1
+      pollFailures.current[platform] = failures
+      if (failures > MAX_POLL_ERRORS) {
+        setPill(platform, { status: 'failed', error: e instanceof Error ? e.message : 'Scrape failed' })
+        return
+      }
+      schedulePoll(platform, jobId)
     }
   }
 
