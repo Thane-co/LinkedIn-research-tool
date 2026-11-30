@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { completeText } from '@/lib/anthropic'
+import { TEXT_COMPLETION_MODEL } from '@/lib/config'
 
 // The CLI is never really invoked — execFile is mocked so we control its callback.
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }))
@@ -39,10 +40,20 @@ describe('completeText (claude CLI)', () => {
     const out = await completeText({ prompt: 'fold this in' })
 
     expect(out).toBe('the rewritten profile')
-    // Invoked as `claude -p <prompt> --output-format json --max-turns 1`.
+    // Invoked as `claude -p <prompt> --output-format json --max-turns 1 --model <pinned>` — the
+    // pinned TEXT_COMPLETION_MODEL must actually be sent (B review suggestion).
     expect(mockExecFile.mock.calls[0]![0]).toBe('claude')
     const args = lastArgs()
-    expect(args).toEqual(['-p', 'fold this in', '--output-format', 'json', '--max-turns', '1'])
+    expect(args).toEqual([
+      '-p',
+      'fold this in',
+      '--output-format',
+      'json',
+      '--max-turns',
+      '1',
+      '--model',
+      TEXT_COMPLETION_MODEL,
+    ])
   })
 
   it('passes a `system` param through as --append-system-prompt', async () => {

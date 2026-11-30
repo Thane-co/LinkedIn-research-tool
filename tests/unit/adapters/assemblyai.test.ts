@@ -1,6 +1,6 @@
 // Layer 2 — AssemblyAI adapter (§18). All HTTP mocked with msw; never hits the real API.
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AudioUnavailableError, transcribeAudio } from '@/lib/assemblyai'
 import { getDb, resetDb } from '@/lib/db/db'
 import { setSettings } from '@/lib/settings'
@@ -107,5 +107,67 @@ describe('transcribeAudio', () => {
   it('surfaces a non-2xx submit as an error', async () => {
     server.use(http.post(SUBMIT, () => new HttpResponse(null, { status: 401 })))
     await expect(transcribeAudio('https://cdn/clip.mp4')).rejects.toThrow(/submit failed \(401\)/)
+  })
+
+  it('tolerates up to 6 consecutive poll errors and still completes (R6, mirrors apify)', async () => {
+    let polls = 0
+    server.use(
+      http.post(SUBMIT, () => HttpResponse.json({ id: 't1' })),
+      http.get(POLL, () => {
+        polls += 1
+        return polls <= 6 ? HttpResponse.error() : HttpResponse.json(completed())
+      }),
+    )
+    vi.useFakeTimers()
+    try {
+      const p = transcribeAudio('https://cdn/clip.mp4')
+      // Attach the expectation BEFORE advancing: the rejection fires mid-advance, and an
+      // unattached handler would surface as an unhandled rejection.
+      const done = expect(p).resolves.toMatchObject({ text: 'hello world' })
+      await vi.advanceTimersByTimeAsync(7 * 2000 + 100)
+      await done
+      expect(polls).toBe(7) // retried past the blips, not aborted on the first one
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('throws after 7 consecutive poll errors (R6)', async () => {
+    server.use(
+      http.post(SUBMIT, () => HttpResponse.json({ id: 't1' })),
+      http.get(POLL, () => HttpResponse.error()),
+    )
+    vi.useFakeTimers()
+    try {
+      const p = transcribeAudio('https://cdn/clip.mp4')
+      const done = expect(p).rejects.toThrow() // attach before advancing — see R6 note above
+      await vi.advanceTimersByTimeAsync(8 * 2000 + 100)
+      await done
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resets the consecutive-error counter on a successful poll (R6)', async () => {
+    let polls = 0
+    server.use(
+      http.post(SUBMIT, () => HttpResponse.json({ id: 't1' })),
+      http.get(POLL, () => {
+        polls += 1
+        if (polls === 1) return HttpResponse.error()
+        if (polls === 2) return HttpResponse.json({ ...completed(), status: 'processing', text: null })
+        return HttpResponse.error() // 6 more are tolerated after the reset; the 7th throws
+      }),
+    )
+    vi.useFakeTimers()
+    try {
+      const p = transcribeAudio('https://cdn/clip.mp4')
+      const done = expect(p).rejects.toThrow() // attach before advancing — see R6 note above
+      await vi.advanceTimersByTimeAsync(10 * 2000 + 100)
+      await done
+      expect(polls).toBe(9) // 1 error + 1 reset + 7 consecutive
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchSubstackNoteContent } from '@/lib/substack'
 import { server } from '@/tests/msw/server'
 
@@ -51,5 +51,17 @@ describe('fetchSubstackNoteContent', () => {
   it('returns null on a network error (non-fatal)', async () => {
     server.use(http.get(API, () => HttpResponse.error()))
     expect(await fetchSubstackNoteContent('1')).toBeNull()
+  })
+
+  it('logs a reader-API failure before returning null — no silent failures (R5)', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      server.use(http.get(API, () => HttpResponse.error()))
+      expect(await fetchSubstackNoteContent('77')).toBeNull()
+      expect(errSpy).toHaveBeenCalledTimes(1)
+      expect(String(errSpy.mock.calls[0])).toContain('77')
+    } finally {
+      errSpy.mockRestore()
+    }
   })
 })

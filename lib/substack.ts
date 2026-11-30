@@ -56,7 +56,11 @@ export async function fetchSubstackNoteContent(noteId: string): Promise<NoteCont
       return { content, imageUrl: post.cover_image ?? null }
     }
     return null
-  } catch {
+  } catch (err) {
+    // AGENTS.md: no silent failures. The return-null contract stays (a Substack-wide outage must not
+    // crash the scrape), but an outage or rate limit must be visible instead of looking like
+    // "this note has no content" and silently dropping the note.
+    console.error(`fetchSubstackNoteContent(${noteId}): reader API failed — ${err instanceof Error ? err.message : err}`)
     return null
   }
 }

@@ -5,11 +5,15 @@
 // image-by-url source block. Model is IMAGE_DESCRIPTION_MODEL (PRD pins claude-sonnet-4-6).
 
 import { execFile } from 'node:child_process'
-import { IMAGE_DESCRIPTION_MODEL } from '@/lib/config'
+import { IMAGE_DESCRIPTION_MODEL, TEXT_COMPLETION_MODEL } from '@/lib/config'
+import { fetchWithTimeout } from '@/lib/http'
 import { getKey } from '@/lib/settings'
 
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages'
 const ANTHROPIC_VERSION = '2023-06-01'
+// PRD §10.7 discipline: every external call aborts on timeout. Without it a stalled response hangs
+// the serial enrich loop for up to undici's default (~5 min) per image.
+const DESCRIBE_TIMEOUT_MS = 60_000
 const DESCRIBE_PROMPT =
   'Describe this image in 1-2 factual sentences. Focus on the visible content (charts, text, subjects); do not speculate.'
 
@@ -18,27 +22,31 @@ export async function describeImage(url: string): Promise<string | null> {
   const key = getKey('anthropic_api_key')
   if (!key) return null // optional feature — degrade gracefully
 
-  const res = await fetch(MESSAGES_URL, {
-    method: 'POST',
-    headers: {
-      'x-api-key': key,
-      'anthropic-version': ANTHROPIC_VERSION,
-      'content-type': 'application/json',
+  const res = await fetchWithTimeout(
+    MESSAGES_URL,
+    {
+      method: 'POST',
+      headers: {
+        'x-api-key': key,
+        'anthropic-version': ANTHROPIC_VERSION,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: IMAGE_DESCRIPTION_MODEL,
+        max_tokens: 300,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'image', source: { type: 'url', url } },
+              { type: 'text', text: DESCRIBE_PROMPT },
+            ],
+          },
+        ],
+      }),
     },
-    body: JSON.stringify({
-      model: IMAGE_DESCRIPTION_MODEL,
-      max_tokens: 300,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'url', url } },
-            { type: 'text', text: DESCRIBE_PROMPT },
-          ],
-        },
-      ],
-    }),
-  })
+    DESCRIBE_TIMEOUT_MS,
+  )
   if (!res.ok) {
     throw new Error(`Anthropic: image description failed (${res.status})`)
   }
@@ -71,7 +79,7 @@ interface CliResult {
  * newlines in profile/post text are safe.
  */
 export async function completeText(params: { prompt: string; system?: string; maxTokens?: number }): Promise<string | null> {
-  const args = ['-p', params.prompt, '--output-format', 'json', '--max-turns', '1']
+  const args = ['-p', params.prompt, '--output-format', 'json', '--max-turns', '1', '--model', TEXT_COMPLETION_MODEL]
   if (params.system) args.push('--append-system-prompt', params.system)
 
   let stdout: string
