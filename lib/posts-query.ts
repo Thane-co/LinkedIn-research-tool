@@ -40,6 +40,7 @@ import type {
 } from '@/lib/types'
 
 export const VALID_PLATFORMS: readonly Platform[] = ['linkedin', 'twitter', 'substack', 'instagram']
+
 export const TIMEFRAMES: readonly Timeframe[] = ['all', '24h', '3d', 'week', 'month', '3months', 'custom']
 export const SORTS: readonly SortMode[] = ['recent', 'likes', 'xfactor', 'xscore', 'relevance']
 export const MATCH_MODES: readonly MatchMode[] = ['any', 'all']
@@ -63,8 +64,10 @@ export interface PostsResponse {
 }
 
 /** Return `raw` only if it's one of `allowed`, else undefined — so an unknown enum param is ignored,
- *  not blindly trusted. An invalid `timeframe` would otherwise crash the date math. */
-function oneOf<T extends string>(allowed: readonly T[], raw: string | null): T | undefined {
+ *  not blindly trusted. An invalid `timeframe` would otherwise crash the date math. Exported so the
+ *  route handlers share it: a blindly-cast `platform=LinkedIn` typo made /api/creators return an
+ *  empty list while /api/v1/posts ignored the same input (F review, A1). */
+export function oneOf<T extends string>(allowed: readonly T[], raw: string | null): T | undefined {
   return raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : undefined
 }
 
@@ -200,7 +203,6 @@ function serializeCandidate(c: ClusteringCandidate): SerializedPost {
 function hasHardFilters(f: PostFilters): boolean {
   return Boolean(
     (f.platforms && f.platforms.length > 0) ||
-      (f.platform && f.platform !== 'all') ||
       (f.authors && f.authors.length > 0) ||
       f.minLikes ||
       f.minShares ||

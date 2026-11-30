@@ -7,6 +7,9 @@ import { IMAGE_DESCRIPTION_MODEL, TEXT_EMBEDDING_MODEL, VOYAGE_TEXT_URL } from '
 import { rejectCrossOrigin } from '@/lib/api-guard'
 import { getKey } from '@/lib/settings'
 
+// Reads settings from the live DB — never statically prerender/cache (AGENTS.md invariant).
+export const dynamic = 'force-dynamic'
+
 type ProbeResult = { ok: boolean; error?: string }
 
 const okOr = (res: Response): ProbeResult => (res.ok ? { ok: true } : { ok: false, error: `HTTP ${res.status}` })

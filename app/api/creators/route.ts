@@ -6,6 +6,7 @@ import { NextResponse } from 'next/server'
 import { rejectCrossOrigin } from '@/lib/api-guard'
 import { deleteCreator, listCreators, upsertCreator } from '@/lib/db/creators.repo'
 import { getAuthorHistory } from '@/lib/db/posts.repo'
+import { oneOf, VALID_PLATFORMS } from '@/lib/posts-query'
 import { derivePersonaKey } from '@/lib/pure/persona'
 import {
   extractInstagramHandle,
@@ -61,9 +62,11 @@ function parseCreatorInput(raw: string): ParsedCreator | null {
 
 export async function GET(req: Request): Promise<NextResponse> {
   const url = new URL(req.url)
+  // Drop an unrecognized platform value instead of casting it (A1): a typo like `LinkedIn` used to
+  // cast into Platform and return an empty list while /api/v1/creators ignored the same input.
   const filter = {
     tag: url.searchParams.get('tag') ?? undefined,
-    platform: (url.searchParams.get('platform') as Platform | null) ?? undefined,
+    platform: oneOf(VALID_PLATFORMS as readonly Platform[], url.searchParams.get('platform')?.toLowerCase() ?? null),
   }
   return NextResponse.json(listCreators(filter))
 }
@@ -119,6 +122,10 @@ export async function DELETE(req: Request): Promise<NextResponse> {
   if (blocked) return blocked
   const id = new URL(req.url).searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'id query param required' }, { status: 400 })
-  deleteCreator(id)
+  // A DELETE that silently does nothing is worse than an error — same reasoning as
+  // PUT /api/creators/tracking's 404 for a missing id (F review, A8).
+  if (deleteCreator(id) === 0) {
+    return NextResponse.json({ error: `no creator with id ${id}` }, { status: 404 })
+  }
   return NextResponse.json({ ok: true })
 }

@@ -111,6 +111,24 @@ describe('GET /api/creators', () => {
     const tagged = await (await GET(new Request('http://localhost/api/creators?tag=news'))).json()
     expect(tagged.creators.map((c: { author_id: string }) => c.author_id)).toEqual(['joe'])
   })
+
+  it('treats a typo\'d platform value the way /api/v1 does instead of blind-casting to an empty list (A1)', async () => {
+    await POST(postJson({ input: 'https://www.linkedin.com/in/jane-doe' }))
+    await POST(postJson({ input: '@joe' }))
+
+    // The old `as Platform` cast turned `LinkedIn` into an empty list while /api/v1/creators
+    // answered the same input differently. Both routes now share oneOf: case typos lowercase
+    // into the valid filter, and garbage values are ignored (unfiltered), never cast.
+    const typo = await (await GET(new Request('http://localhost/api/creators?platform=LinkedIn'))).json()
+    expect(typo.creators.map((c: { author_id: string }) => c.author_id)).toEqual(['jane-doe']) // same as ?platform=linkedin
+    expect(typo.creators).not.toHaveLength(0)
+
+    const garbage = await (await GET(new Request('http://localhost/api/creators?platform=lkedin'))).json()
+    expect(garbage.creators).toHaveLength(2) // ignored, not cast into an empty result
+
+    const valid = await (await GET(new Request('http://localhost/api/creators?platform=twitter'))).json()
+    expect(valid.creators.map((c: { author_id: string }) => c.author_id)).toEqual(['joe'])
+  })
 })
 
 describe('DELETE /api/creators', () => {
@@ -126,5 +144,13 @@ describe('DELETE /api/creators', () => {
   it('400s when no id is supplied', async () => {
     const res = await DELETE(new Request('http://localhost/api/creators', { method: 'DELETE' }))
     expect(res.status).toBe(400)
+  })
+
+  it('404s a nonexistent id instead of silently returning ok (A8)', async () => {
+    const res = await DELETE(
+      new Request('http://localhost/api/creators?id=does-not-exist', { method: 'DELETE' }),
+    )
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: expect.any(String) })
   })
 })

@@ -57,4 +57,12 @@ describe('POST /api/transcribe (§18)', () => {
     expect(mockJob).toHaveBeenCalledWith(expect.any(Number))
     expect(mockJob.mock.calls[0]![0]).toBeGreaterThan(0)
   })
+
+  it('returns a JSON 502 when the job throws, not a raw 500 (A2)', async () => {
+    setSettings({ assemblyai_api_key: 'ak' })
+    mockJob.mockRejectedValue(new Error('AssemblyAI down'))
+    const res = await POST(post({}))
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'AssemblyAI down' })
+  })
 })

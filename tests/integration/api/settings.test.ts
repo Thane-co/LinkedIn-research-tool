@@ -64,6 +64,40 @@ describe('PUT /api/settings', () => {
     await PUT(jsonReq('PUT', { voyage_api_key: '   ' })) // trims to empty -> cleared
     expect(getKey('voyage_api_key')).toBeUndefined()
   })
+
+  it('refuses readonly_api_token — an accidental client write must not disable /api/v1 (A9)', async () => {
+    const res = await PUT(jsonReq('PUT', { readonly_api_token: 'attacker-or-typo' }))
+    expect(res.status).toBe(400)
+    expect(getKey('readonly_api_token')).toBeUndefined()
+  })
+
+  it('rejects unknown keys with a 400 instead of persisting them (A9 allowlist)', async () => {
+    const res = await PUT(jsonReq('PUT', { not_a_real_key: 'x' }))
+    expect(res.status).toBe(400)
+    expect(getKey('not_a_real_key')).toBeUndefined()
+  })
+
+  it('accepts every key the UI writes: secrets, actor ids, scrape_prefs (A9 — the existing suite is the guard)', async () => {
+    const res = await PUT(
+      jsonReq('PUT', {
+        apify_api_token: 't',
+        voyage_api_key: 'v',
+        anthropic_api_key: 'a',
+        assemblyai_api_key: 's',
+        apify_keyword_actor_id: 'actor/k',
+        apify_profile_actor_id: 'actor/p',
+        apify_profile_detail_actor_id: 'actor/pd',
+        apify_tweet_actor_id: 'actor/tw',
+        apify_substack_actor_id: 'actor/su',
+        apify_instagram_actor_id: 'actor/ig',
+        apify_comments_actor_id: 'actor/c',
+        own_linkedin_author_id: 'jane',
+        scrape_prefs: '{}',
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(getKey('own_linkedin_author_id')).toBe('jane')
+  })
 })
 
 describe('POST /api/settings/test', () => {

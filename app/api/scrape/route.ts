@@ -9,6 +9,9 @@ import { createJob } from '@/lib/db/jobs.repo'
 import { getKey, getSettings } from '@/lib/settings'
 import type { Platform, ScrapeMode, Timeframe } from '@/lib/types'
 
+// Reads settings and writes a job row to the live DB — never statically prerender/cache (AGENTS.md invariant).
+export const dynamic = 'force-dynamic'
+
 export async function POST(req: Request): Promise<NextResponse> {
   const blocked = rejectCrossOrigin(req)
   if (blocked) return blocked
