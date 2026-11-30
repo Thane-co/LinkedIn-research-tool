@@ -38,7 +38,12 @@ const blankEnrichment = {
 
 /** LinkedIn: map a raw Apify post to a PostRow. Throws if no canonical id can be derived. */
 export function mapApifyPostToRow(raw: ApifyPost, market: string): PostRow {
-  const id = extractActivityId(raw.linkedinUrl) ?? raw.id
+  // Invariant: the id comes from the URL's activity urn. raw.id is only a fallback, and a feed-event
+  // urn (`urn:li:aggregate:…`) stored whole would corrupt the PK and duplicate the post on the next
+  // scrape — so run it through the same extraction, and accept only a plain numeric id after that.
+  const id =
+    extractActivityId(raw.linkedinUrl) ??
+    (raw.id != null && raw.id !== '' ? (extractActivityId(raw.id) ?? (/^\d+$/.test(raw.id) ? raw.id : null)) : null)
   if (!id) {
     throw new Error('mapApifyPostToRow: could not derive a post id from url or raw.id')
   }
