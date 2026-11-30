@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getDb, migrate, resetDb, SCHEMA_VERSION } from '@/lib/db/db'
 import { SETTINGS_DEFAULTS } from '@/lib/config'
 
@@ -171,6 +171,40 @@ describe('migrate', () => {
     // the pre-existing row survives with a null persona
     expect(db.prepare("SELECT persona FROM creators WHERE id='c1'").get()).toEqual({ persona: null })
     expect(() => migrate(db)).not.toThrow() // still idempotent
+  })
+
+  it('re-runs cleanly when all additive columns exist — no duplicate columns (R4)', () => {
+    const db = new Database(':memory:')
+    migrate(db)
+    expect(() => migrate(db)).not.toThrow()
+    // And the PRAGMA-first check really did skip the ALTERs: the column appears exactly once.
+    const cols = (db.prepare('PRAGMA table_info(posts)').all() as { name: string }[]).map((c) => c.name)
+    expect(cols.filter((c) => c === 'x_score')).toHaveLength(1)
+  })
+
+  it('propagates a real ALTER error instead of swallowing it as "column exists" (R4)', () => {
+    // Legacy creators without persona so the ALTER would actually fire, then make it fail with a
+    // non-duplicate error (locked DB / disk I/O). The old `catch {}` swallowed this and booted the
+    // app without the column — it must propagate.
+    const db = new Database(':memory:')
+    db.exec(`CREATE TABLE creators (
+      id TEXT PRIMARY KEY, platform TEXT NOT NULL, profile_url TEXT NOT NULL, author_id TEXT,
+      display_name TEXT, avatar_url TEXT,
+      tags TEXT NOT NULL DEFAULT '[]', market TEXT NOT NULL DEFAULT 'ai', notes TEXT,
+      added_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(profile_url)
+    )`)
+    const realExec = db.exec.bind(db)
+    const execSpy = vi
+      .spyOn(db, 'exec')
+      .mockImplementation(((sql: string) => {
+        if (sql.includes('ALTER TABLE') && sql.includes('persona')) throw new Error('database is locked')
+        return realExec(sql)
+      }) as typeof db.exec)
+    try {
+      expect(() => migrate(db)).toThrow(/database is locked/)
+    } finally {
+      execSpy.mockRestore()
+    }
   })
 })
 
