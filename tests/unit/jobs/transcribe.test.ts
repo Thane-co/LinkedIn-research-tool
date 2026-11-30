@@ -94,6 +94,26 @@ describe('transcribeInstagramVideos (§18) — AssemblyAI', () => {
     expect(res.transcribed).toBe(0)
   })
 
+  it('cannot be crashed or starved by unprocessable media rows (R9)', async () => {
+    // Corrupt JSON used to crash the queue run outright (json_extract throws); a valid-JSON video
+    // object with no url used to be warn-skipped but kept NULL, so it was re-selected first
+    // (likes DESC) on every run and consumed the limit, starving transcribable rows behind it.
+    insertPosts([
+      vpost('AAA', { media: 'not json at all', likes: 200 }), // corrupt JSON — inert, never selected
+      vpost('BBB', { media: JSON.stringify({ type: 'video' }), likes: 150 }), // no url → marked ''
+      vpost('CCC', { likes: 100 }), // transcribable — must not be crowded out by the dead rows
+    ])
+    mockTranscribe.mockImplementation(async (url) => result(`text for ${url}`))
+
+    const res = await transcribeInstagramVideos(3)
+
+    expect(res.transcribed).toBe(1) // only CCC was attempted
+    expect(transcriptOf('instagram-BBB')).toBe('') // proven unprocessable → same state as no-speech
+    expect(transcriptOf('instagram-CCC')).toBe('text for https://cdn/CCC.mp4')
+    // The next run selects nothing: no crashes, no starvation.
+    expect(getVideoPostsMissingTranscript(10)).toHaveLength(0)
+  })
+
   it('does nothing when no video post is missing a transcript', async () => {
     const res = await transcribeInstagramVideos(10)
     expect(mockTranscribe).not.toHaveBeenCalled()

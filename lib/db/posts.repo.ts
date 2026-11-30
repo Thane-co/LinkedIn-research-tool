@@ -603,13 +603,15 @@ function computeAvailableAuthors(filters: PostFilters): AvailableAuthor[] {
  * Instagram video posts still needing a transcript (§18): a video (media.type='video') with a url to
  * transcribe and no transcript yet. Ordered most-liked first so a bounded run transcribes the posts
  * that matter most. json_extract reads the media JSON; a null/non-video media is excluded.
+ * `json_valid` first: json_extract throws on malformed JSON, which would crash the whole queue run
+ * on one corrupt row (R9).
  */
 export function getVideoPostsMissingTranscript(limit: number): PostRow[] {
   return getDb()
     .prepare(
       `SELECT ${POST_COLUMNS} FROM posts
        WHERE platform = 'instagram' AND transcript IS NULL AND url IS NOT NULL
-         AND json_extract(media, '$.type') = 'video'
+         AND json_valid(media) AND json_extract(media, '$.type') = 'video'
        ORDER BY likes DESC LIMIT ?`,
     )
     .all(limit) as PostRow[]
@@ -622,7 +624,7 @@ export function countVideoPostsMissingTranscript(): number {
       .prepare(
         `SELECT COUNT(*) AS n FROM posts
          WHERE platform = 'instagram' AND transcript IS NULL AND url IS NOT NULL
-           AND json_extract(media, '$.type') = 'video'`,
+           AND json_valid(media) AND json_extract(media, '$.type') = 'video'`,
       )
       .get() as { n: number }
   ).n
